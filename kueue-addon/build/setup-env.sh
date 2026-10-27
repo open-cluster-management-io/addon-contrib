@@ -169,8 +169,8 @@ setup_ocm() {
 # Kueue v0.21+ refuses to start unless the ClusterProfile CRD serves
 # multicluster.x-k8s.io/v1alpha2, but OCM (as of v1.4.0) installs a CRD that only
 # serves v1alpha1. Replace it with the cluster-inventory-api CRD, which serves
-# both versions with v1alpha1 as the storage version, so OCM and the addon keep
-# using v1alpha1 while Kueue reads v1alpha2.
+# both versions with v1alpha1 as the storage version. OCM uses v1alpha1, while
+# the addon and Kueue read v1alpha2.
 # The cluster-manager operator reverts the CRD on every ClusterManager reconcile,
 # so it is scaled down first. The hub controllers it already deployed keep running.
 # Remove this once OCM ships a ClusterProfile CRD that serves v1alpha2.
