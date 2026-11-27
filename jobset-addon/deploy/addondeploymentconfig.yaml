@@ -1,0 +1,40 @@
+# AddOnDeploymentConfig provides per-cluster configuration variables.
+# The AddOnTemplate references these using {{VARIABLE_NAME}} syntax.
+#
+# To use different configs per cluster, create additional AddOnDeploymentConfig
+# resources and reference them in the ManagedClusterAddOn spec. A per-cluster
+# config replaces this one, so it must set every variable below.
+#
+# Changing any variable makes the managed cluster rerun Helm automatically.
+---
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: AddOnDeploymentConfig
+metadata:
+  name: jobset-addon-config
+  namespace: open-cluster-management
+spec:
+  # Use the namespace defined in the AddOnTemplate (jobset-system), not the OCM default.
+  agentInstallNamespace: ""
+  customizedVariables:
+    # Upstream JobSet Helm chart (OCI reference)
+    # Default: official chart published to registry.k8s.io
+    # Disconnected: mirror the chart to an internal OCI registry and change this value
+    - name: jobsetChart
+      value: "oci://registry.k8s.io/jobset/charts/jobset"
+    # JobSet chart version. The chart's appVersion sets the controller image tag.
+    - name: jobsetChartVersion
+      value: "0.13.1"
+    # Helm image used by the installer and the uninstall Job
+    # Disconnected: mirror to internal registry and update this value
+    - name: helmImage
+      value: "docker.io/alpine/helm:3.22.1"
+    # Per-cluster Helm values for the JobSet chart, applied on top of the
+    # values.yaml in the AddOnTemplate. Any key from the chart's values.yaml:
+    #   https://github.com/kubernetes-sigs/jobset/blob/main/charts/jobset/values.yaml
+    # Write it as a single-line YAML flow map, at most 1024 characters. Do not
+    # use double quotes or backslashes; quote strings with single quotes if needed.
+    # Examples:
+    #   "{controller: {replicas: 2, featureGates: {JobSetWorkloadAwareSchedulingAPI: true}}}"
+    #   "{image: {repository: my-registry.example.com/jobset/jobset}}"
+    - name: jobsetHelmValues
+      value: "{}"

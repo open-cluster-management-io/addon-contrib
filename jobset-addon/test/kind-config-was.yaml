@@ -1,0 +1,19 @@
+# kind config for a spoke with the Kubernetes Workload-Aware Scheduling (WAS)
+# APIs enabled, so the JobSetWorkloadAwareSchedulingAPI feature gate can be
+# tested. Needs a Kubernetes 1.37+ node image (e.g. kindest/node:v1.37.0).
+# Based on hack/kind-config-scheduling.yaml in kubernetes-sigs/jobset.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+featureGates:
+  GenericWorkload: true
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        apiVersion: kubeadm.k8s.io/v1beta4
+        apiServer:
+          extraArgs:
+          # JobSet creates Workload and PodGroup objects through the v1beta1 API.
+          - name: runtime-config
+            value: "scheduling.k8s.io/v1beta1=true"

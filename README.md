@@ -22,6 +22,7 @@ This repository contains the following OCM addons:
 - **flock-addon**: Deploys FLockAlliance direct client workloads to managed clusters via OCM
 - **fluid-addon**: Integrates Fluid for data orchestration and management in multicluster environments
 - **hellospoke-addon**: A simple example addon demonstrating basic OCM addon development patterns
+- **jobset-addon**: Deploys JobSet from its upstream Helm chart for running distributed batch workloads on managed clusters
 - **kueue-addon**: Integrates Kueue for advanced multicluster batch job scheduling and queue management
 - **open-telemetry-addon**: Deploys OpenTelemetry collectors for comprehensive observability and metrics collection
 - **resource-usage-collect-addon**: Collects and aggregates resource usage metrics across managed clusters

@@ -1,0 +1,39 @@
+# ClusterManagementAddOn for JobSet
+# Uses a single AddOnTemplate that installs the upstream JobSet Helm chart
+# through a Job on each managed cluster.
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: ClusterManagementAddOn
+metadata:
+  annotations:
+    addon.open-cluster-management.io/lifecycle: addon-manager
+  name: jobset-addon
+spec:
+  addOnMeta:
+    description: Deploys JobSet from the upstream Helm chart to run distributed batch workloads on managed clusters.
+    displayName: JobSet Addon
+  supportedConfigs:
+    # AddOnTemplate containing the Helm install Job and its uninstall hook
+    - group: addon.open-cluster-management.io
+      resource: addontemplates
+      defaultConfig:
+        name: jobset-addon
+    # Configuration for customization (chart version, chart location, images, replicas)
+    - group: addon.open-cluster-management.io
+      resource: addondeploymentconfigs
+      defaultConfig:
+        name: jobset-addon-config
+        namespace: open-cluster-management
+  installStrategy:
+    # Automatic deployment to clusters with matching label
+    type: Placements
+    placements:
+      - name: jobset-addon-placement
+        namespace: open-cluster-management
+        configs:
+          - group: addon.open-cluster-management.io
+            resource: addontemplates
+            name: jobset-addon
+          - group: addon.open-cluster-management.io
+            resource: addondeploymentconfigs
+            name: jobset-addon-config
+            namespace: open-cluster-management

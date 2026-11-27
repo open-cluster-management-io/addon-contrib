@@ -1,0 +1,341 @@
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: AddOnTemplate
+metadata:
+  name: jobset-addon
+spec:
+  addonName: jobset-addon
+  agentSpec:
+    workload:
+      manifests:
+        # Namespace for the JobSet controller and the Helm release.
+        # Not orphaned: on addon delete the pre-delete hook runs `helm uninstall`
+        # first, then the ManifestWork removes the namespace. JobSet CRDs are
+        # installed from the chart's crds/ directory, which Helm never deletes,
+        # so existing JobSet objects in other namespaces are kept.
+        - apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: jobset-system
+            labels:
+              pod-security.kubernetes.io/enforce: restricted
+              pod-security.kubernetes.io/audit: restricted
+              pod-security.kubernetes.io/warn: restricted
+
+        # ============================================================
+        # Helm installer identity
+        # Used by both the installer Deployment and the pre-delete uninstall Job.
+        # ============================================================
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: jobset-helm-installer
+            namespace: jobset-system
+
+        # Cluster-scoped objects in the upstream chart: CRDs, ClusterRoles,
+        # ClusterRoleBindings and webhook configurations. `bind` and `escalate`
+        # are required because the chart creates RBAC for the JobSet controller
+        # that the installer itself does not hold.
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: jobset-helm-installer
+          rules:
+            - apiGroups: ["apiextensions.k8s.io"]
+              resources: ["customresourcedefinitions"]
+              verbs: ["create", "get", "list", "watch", "update", "patch"]
+            - apiGroups: ["rbac.authorization.k8s.io"]
+              resources: ["clusterroles", "clusterrolebindings"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete", "bind", "escalate"]
+            - apiGroups: ["admissionregistration.k8s.io"]
+              resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRoleBinding
+          metadata:
+            name: jobset-helm-installer
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: jobset-helm-installer
+          subjects:
+            - kind: ServiceAccount
+              name: jobset-helm-installer
+              namespace: jobset-system
+
+        # Namespaced objects in the upstream chart, plus Helm release storage
+        # (Secrets) and the objects `helm --wait` watches.
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: jobset-helm-installer
+            namespace: jobset-system
+          rules:
+            - apiGroups: [""]
+              resources: ["serviceaccounts", "secrets", "configmaps", "services"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+            - apiGroups: [""]
+              resources: ["pods", "events"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["apps"]
+              resources: ["deployments"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+            - apiGroups: ["apps"]
+              resources: ["replicasets"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["policy"]
+              resources: ["poddisruptionbudgets"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+            - apiGroups: ["rbac.authorization.k8s.io"]
+              resources: ["roles", "rolebindings"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete", "bind", "escalate"]
+
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: jobset-helm-installer
+            namespace: jobset-system
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: jobset-helm-installer
+          subjects:
+            - kind: ServiceAccount
+              name: jobset-helm-installer
+              namespace: jobset-system
+
+        # ============================================================
+        # Helm values for the upstream JobSet chart
+        # Any key from the chart's values.yaml can be set, in either file:
+        #   https://github.com/kubernetes-sigs/jobset/blob/main/charts/jobset/values.yaml
+        #
+        # values.yaml          Base values for every cluster using this
+        #                      template. Edit it here, then run `make update`
+        #                      in jobset-addon/ to refresh the checksum on the
+        #                      installer Deployment below; that is what makes
+        #                      managed clusters rerun Helm.
+        # cluster-values.yaml  Per-cluster overrides from the jobsetHelmValues
+        #                      variable of the AddOnDeploymentConfig, applied
+        #                      on top of values.yaml.
+        # ============================================================
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: jobset-helm-values
+            namespace: jobset-system
+          data:
+            values.yaml: |
+              # Example:
+              # controller:
+              #   resources:
+              #     requests:
+              #       cpu: 250m
+              {}
+            cluster-values.yaml: |
+              {{jobsetHelmValues}}
+
+        # ============================================================
+        # Helm installer
+        # The init container runs `helm upgrade --install` against the upstream
+        # chart; the main container then idles so the Deployment stays Available.
+        # The chart's CRD (~890KB) is larger than a ManifestWork allows, which is
+        # why the chart is installed on the managed cluster instead of being
+        # embedded in this template.
+        #
+        # Helm reruns whenever the pod template changes, which happens when:
+        #   - the chart, chart version or Helm image variables change (args/image)
+        #   - values.yaml above changes (values-checksum annotation)
+        #   - jobsetHelmValues changes (values-variables annotation)
+        # The installer's pod-template-hash is passed to the chart as a
+        # controller pod annotation, so the JobSet controller also restarts and
+        # picks up the new configuration (the chart does not do this itself
+        # when only its ConfigMap changes, e.g. for feature gates).
+        # ============================================================
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: jobset-helm-installer
+            namespace: jobset-system
+          spec:
+            replicas: 1
+            # Never run two Helm operations against the release at once.
+            strategy:
+              type: Recreate
+            selector:
+              matchLabels:
+                app.kubernetes.io/name: jobset-helm-installer
+            template:
+              metadata:
+                labels:
+                  app.kubernetes.io/name: jobset-helm-installer
+                annotations:
+                  # Generated by `make update`; do not edit by hand.
+                  jobset-addon.open-cluster-management.io/values-checksum: "sha256:8b060886b1136f7ff6a9386de064790bd244665de65d65d71c7a0b44828f322c"
+                  jobset-addon.open-cluster-management.io/values-variables: "jobsetHelmValues={{jobsetHelmValues}}"
+              spec:
+                serviceAccountName: jobset-helm-installer
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 65532
+                  runAsGroup: 65532
+                  seccompProfile:
+                    type: RuntimeDefault
+                initContainers:
+                  - name: helm-install
+                    image: '{{helmImage}}'
+                    # If Helm is hard-killed mid-operation (OOM kill, node loss;
+                    # SIGTERM is handled and marks the release failed), the
+                    # release is left pending and `helm upgrade` refuses it
+                    # forever. With one replica and Recreate, a pending release
+                    # seen here is always abandoned, so recover it first:
+                    # roll back an interrupted upgrade/rollback (keeps resources),
+                    # or uninstall an interrupted first install (the CRD and
+                    # JobSet objects are kept by Helm) and install again.
+                    command: ["sh", "-c"]
+                    args:
+                      - |
+                        set -eu
+                        pending=$(helm list -n jobset-system --pending --filter '^jobset$' -o yaml)
+                        case "$pending" in
+                          *"status: pending-install"*)
+                            echo "Recovering abandoned pending-install release"
+                            helm uninstall jobset -n jobset-system --wait --timeout 5m ;;
+                          *"status: pending-"*)
+                            echo "Recovering abandoned pending release by rolling back"
+                            helm rollback jobset -n jobset-system --wait --timeout 10m ;;
+                        esac
+                        exec helm upgrade --install jobset '{{jobsetChart}}' \
+                          --version '{{jobsetChartVersion}}' \
+                          --namespace jobset-system \
+                          --values /values/values.yaml \
+                          --values /values/cluster-values.yaml \
+                          --set-string "controller.podAnnotations.jobset-addon-installer-revision=${INSTALLER_REVISION}" \
+                          --history-max 5 \
+                          --wait \
+                          --timeout 10m
+                    env:
+                      - name: INSTALLER_REVISION
+                        valueFrom:
+                          fieldRef:
+                            fieldPath: metadata.labels['pod-template-hash']
+                      - name: HOME
+                        value: /tmp
+                      - name: HELM_CACHE_HOME
+                        value: /tmp/.cache/helm
+                      - name: HELM_CONFIG_HOME
+                        value: /tmp/.config/helm
+                      - name: HELM_DATA_HOME
+                        value: /tmp/.local/share/helm
+                    resources:
+                      requests:
+                        cpu: 100m
+                        memory: 128Mi
+                      limits:
+                        memory: 512Mi
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                        drop: ["ALL"]
+                      readOnlyRootFilesystem: true
+                      runAsNonRoot: true
+                      runAsUser: 65532
+                      runAsGroup: 65532
+                      seccompProfile:
+                        type: RuntimeDefault
+                    volumeMounts:
+                      - name: tmp
+                        mountPath: /tmp
+                      - name: values
+                        mountPath: /values
+                        readOnly: true
+                containers:
+                  - name: idle
+                    image: '{{helmImage}}'
+                    command: ["sleep", "2147483647"]
+                    resources:
+                      requests:
+                        cpu: 1m
+                        memory: 8Mi
+                      limits:
+                        memory: 32Mi
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                        drop: ["ALL"]
+                      readOnlyRootFilesystem: true
+                      runAsNonRoot: true
+                      runAsUser: 65532
+                      runAsGroup: 65532
+                      seccompProfile:
+                        type: RuntimeDefault
+                volumes:
+                  - name: tmp
+                    emptyDir: {}
+                  - name: values
+                    configMap:
+                      name: jobset-helm-values
+
+        # ============================================================
+        # Helm uninstall Job (pre-delete hook)
+        # The addon-pre-delete annotation makes the addon-manager hold this Job
+        # back until the ManagedClusterAddOn is deleted. It then runs before the
+        # rest of the addon (namespace, RBAC) is removed, so the Helm release is
+        # cleaned up instead of being left behind.
+        # ============================================================
+        - apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: jobset-helm-uninstall
+            namespace: jobset-system
+            annotations:
+              addon.open-cluster-management.io/addon-pre-delete: ""
+          spec:
+            backoffLimit: 6
+            template:
+              spec:
+                serviceAccountName: jobset-helm-installer
+                restartPolicy: OnFailure
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 65532
+                  runAsGroup: 65532
+                  seccompProfile:
+                    type: RuntimeDefault
+                containers:
+                  - name: helm-uninstall
+                    image: '{{helmImage}}'
+                    command: ["helm"]
+                    args:
+                      - uninstall
+                      - jobset
+                      - --namespace
+                      - jobset-system
+                      - --ignore-not-found
+                      - --wait
+                      - --timeout
+                      - 5m
+                    env:
+                      - name: HOME
+                        value: /tmp
+                      - name: HELM_CACHE_HOME
+                        value: /tmp/.cache/helm
+                      - name: HELM_CONFIG_HOME
+                        value: /tmp/.config/helm
+                      - name: HELM_DATA_HOME
+                        value: /tmp/.local/share/helm
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                        drop: ["ALL"]
+                      readOnlyRootFilesystem: true
+                      runAsNonRoot: true
+                      runAsUser: 65532
+                      runAsGroup: 65532
+                      seccompProfile:
+                        type: RuntimeDefault
+                    volumeMounts:
+                      - name: tmp
+                        mountPath: /tmp
+                volumes:
+                  - name: tmp
+                    emptyDir: {}

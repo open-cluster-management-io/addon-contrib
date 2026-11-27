@@ -1,0 +1,76 @@
+name: jobset-addon E2E
+
+# jobset-addon has no image or Go code, so it is not part of the shared
+# repositories.json matrix (pre.yml / post.yml), which expects make targets such
+# as build, test-unit and image-manifest. This workflow runs its e2e test on its own.
+on:
+  pull_request:
+    paths:
+      - 'jobset-addon/**'
+      - '.github/workflows/jobset-addon-e2e.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'jobset-addon/**'
+      - '.github/workflows/jobset-addon-e2e.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: jobset-addon-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CLUSTERADM_VERSION: v1.4.0
+  KIND_VERSION: v0.33.0
+  # One hub and one spoke keep the run inside a standard runner's resources.
+  # test/e2e.sh runs them on kindest/node:v1.37.0, with the Workload-Aware
+  # Scheduling APIs enabled on the spoke.
+  HUB: hub
+  SPOKES: cluster1
+
+jobs:
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      # Several kind clusters on one runner exceed the default inotify limits,
+      # and nodes then fail to boot.
+      - name: Raise inotify limits
+        run: |
+          sudo sysctl -w fs.inotify.max_user_watches=524288
+          sudo sysctl -w fs.inotify.max_user_instances=512
+
+      - name: Install kind
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3 # v1.12.0
+        with:
+          version: ${{ env.KIND_VERSION }}
+          install_only: true
+
+      - name: Install clusteradm
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/clusteradm.tar.gz \
+            "https://github.com/open-cluster-management-io/clusteradm/releases/download/${CLUSTERADM_VERSION}/clusteradm_linux_amd64.tar.gz"
+          tar -xzf /tmp/clusteradm.tar.gz -C /tmp clusteradm
+          sudo install /tmp/clusteradm /usr/local/bin/clusteradm
+          command -v clusteradm
+
+      # Fails if the Helm values block was edited without `make update`, which
+      # would stop managed clusters from rerunning Helm.
+      - name: Verify
+        run: cd jobset-addon && make verify
+
+      - name: Test E2E
+        run: cd jobset-addon && make test-e2e
+
+      - name: Dump cluster state
+        if: failure()
+        run: cd jobset-addon && make dump-env
