@@ -1,0 +1,368 @@
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: AddOnTemplate
+metadata:
+  name: lws-addon
+spec:
+  addonName: lws-addon
+  agentSpec:
+    workload:
+      manifests:
+        # Namespace for the LWS controller and the Helm release.
+        # Not orphaned: on addon delete the pre-delete hook runs `helm uninstall`
+        # first, then the ManifestWork removes the namespace. The LWS CRDs
+        # (LeaderWorkerSet, DisaggregatedSet, DisaggregatedSetRoleScaler) are
+        # installed from the chart's crds/ directory, which Helm never deletes,
+        # so existing LeaderWorkerSet objects in other namespaces are kept.
+        - apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: lws-system
+            labels:
+              pod-security.kubernetes.io/enforce: restricted
+              pod-security.kubernetes.io/audit: restricted
+              pod-security.kubernetes.io/warn: restricted
+
+        # ============================================================
+        # Helm installer identity
+        # Used by both the installer Deployment and the pre-delete uninstall Job.
+        # ============================================================
+        - apiVersion: v1
+          kind: ServiceAccount
+          metadata:
+            name: lws-helm-installer
+            namespace: lws-system
+
+        # Cluster-scoped objects in the upstream chart: CRDs, ClusterRoles,
+        # ClusterRoleBindings and webhook configurations. `bind` and `escalate`
+        # are required because the chart creates RBAC for the LWS controller
+        # that the installer itself does not hold.
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: lws-helm-installer
+          rules:
+            - apiGroups: ["apiextensions.k8s.io"]
+              resources: ["customresourcedefinitions"]
+              verbs: ["create", "get", "list", "watch", "update", "patch"]
+            - apiGroups: ["rbac.authorization.k8s.io"]
+              resources: ["clusterroles", "clusterrolebindings"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete", "bind", "escalate"]
+            - apiGroups: ["admissionregistration.k8s.io"]
+              resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRoleBinding
+          metadata:
+            name: lws-helm-installer
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: lws-helm-installer
+          subjects:
+            - kind: ServiceAccount
+              name: lws-helm-installer
+              namespace: lws-system
+
+        # Namespaced objects in the upstream chart, plus Helm release storage
+        # (Secrets) and the objects `helm --wait` watches.
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: lws-helm-installer
+            namespace: lws-system
+          rules:
+            - apiGroups: [""]
+              resources: ["serviceaccounts", "secrets", "configmaps", "services"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+            - apiGroups: [""]
+              resources: ["pods", "events"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["apps"]
+              resources: ["deployments"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+            - apiGroups: ["apps"]
+              resources: ["replicasets"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["policy"]
+              resources: ["poddisruptionbudgets"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+            - apiGroups: ["rbac.authorization.k8s.io"]
+              resources: ["roles", "rolebindings"]
+              verbs: ["create", "get", "list", "watch", "update", "patch", "delete", "bind", "escalate"]
+
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: lws-helm-installer
+            namespace: lws-system
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: lws-helm-installer
+          subjects:
+            - kind: ServiceAccount
+              name: lws-helm-installer
+              namespace: lws-system
+
+        # ============================================================
+        # Helm values for the upstream LWS chart
+        # Any key from the chart's values.yaml can be set, in either file:
+        #   https://github.com/kubernetes-sigs/lws/blob/main/charts/lws/values.yaml
+        #
+        # values.yaml          Base values for every cluster using this
+        #                      template. Edit it here, then run `make update`
+        #                      in lws-addon/ to refresh the checksum on the
+        #                      installer Deployment below; that is what makes
+        #                      managed clusters rerun Helm.
+        # cluster-values.yaml  Per-cluster overrides from the lwsHelmValues
+        #                      variable of the AddOnDeploymentConfig, applied
+        #                      on top of values.yaml.
+        # ============================================================
+        - apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: lws-helm-values
+            namespace: lws-system
+          data:
+            values.yaml: |
+              # lws-system enforces the restricted Pod Security Standard,
+              # which needs a seccomp profile; the chart's default
+              # podSecurityContext does not set one.
+              podSecurityContext:
+                runAsNonRoot: true
+                seccompProfile:
+                  type: RuntimeDefault
+              # Example:
+              # resources:
+              #   requests:
+              #     cpu: 500m
+              #     memory: 512Mi
+            cluster-values.yaml: |
+              {{lwsHelmValues}}
+
+        # ============================================================
+        # Helm installer
+        # The init container runs `helm upgrade --install` against the upstream
+        # chart; the main container then idles so the Deployment stays Available.
+        # The chart's CRDs (LeaderWorkerSet ~1.4MB, DisaggregatedSet ~1.6MB)
+        # are larger than a ManifestWork allows, which is why the chart is
+        # installed on the managed cluster instead of being embedded in this
+        # template.
+        #
+        # Helm reruns whenever the pod template changes, which happens when:
+        #   - the chart, chart version or Helm image variables change (args/image)
+        #   - values.yaml above changes (values-checksum annotation)
+        #   - lwsHelmValues changes (values-variables annotation)
+        # The installer's pod-template-hash is passed to the chart as a
+        # controller pod annotation, so the LWS controller also restarts and
+        # picks up the new configuration (the chart does not do this itself
+        # when only its lws-manager-config ConfigMap changes, e.g. for feature
+        # gates or gangSchedulingManagement).
+        # ============================================================
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: lws-helm-installer
+            namespace: lws-system
+          spec:
+            replicas: 1
+            # Never run two Helm operations against the release at once.
+            strategy:
+              type: Recreate
+            selector:
+              matchLabels:
+                app.kubernetes.io/name: lws-helm-installer
+            template:
+              metadata:
+                labels:
+                  app.kubernetes.io/name: lws-helm-installer
+                annotations:
+                  # Generated by `make update`; do not edit by hand.
+                  lws-addon.open-cluster-management.io/values-checksum: "sha256:27fba9e2b5c131326bba692aa6c8a49197ec500f0ce310cbf0da660db4a99344"
+                  lws-addon.open-cluster-management.io/values-variables: "lwsHelmValues={{lwsHelmValues}}"
+              spec:
+                serviceAccountName: lws-helm-installer
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 65532
+                  runAsGroup: 65532
+                  seccompProfile:
+                    type: RuntimeDefault
+                initContainers:
+                  - name: helm-install
+                    image: '{{helmImage}}'
+                    # If Helm is hard-killed mid-operation (OOM kill, node loss;
+                    # SIGTERM is handled and marks the release failed), the
+                    # release is left pending and `helm upgrade` refuses it
+                    # forever. With one replica and Recreate, a pending release
+                    # seen here is always abandoned, so recover it first:
+                    # roll back an interrupted upgrade/rollback (keeps resources),
+                    # or uninstall an interrupted first install (the CRDs and
+                    # LeaderWorkerSet objects are kept by Helm) and install again.
+                    command: ["sh", "-c"]
+                    args:
+                      - |
+                        set -eu
+                        pending=$(helm list -n lws-system --pending --filter '^lws$' -o yaml)
+                        case "$pending" in
+                          *"status: pending-install"*)
+                            echo "Recovering abandoned pending-install release"
+                            helm uninstall lws -n lws-system --wait --timeout 5m ;;
+                          *"status: pending-"*)
+                            echo "Recovering abandoned pending release by rolling back"
+                            helm rollback lws -n lws-system --wait --timeout 10m ;;
+                        esac
+                        exec helm upgrade --install lws '{{lwsChart}}' \
+                          --version '{{lwsChartVersion}}' \
+                          --namespace lws-system \
+                          --values /values/values.yaml \
+                          --values /values/cluster-values.yaml \
+                          --set-string "podAnnotations.lws-addon-installer-revision=${INSTALLER_REVISION}" \
+                          --history-max 5 \
+                          --wait \
+                          --timeout 10m
+                    env:
+                      - name: INSTALLER_REVISION
+                        valueFrom:
+                          fieldRef:
+                            fieldPath: metadata.labels['pod-template-hash']
+                      - name: HOME
+                        value: /tmp
+                      - name: HELM_CACHE_HOME
+                        value: /tmp/.cache/helm
+                      - name: HELM_CONFIG_HOME
+                        value: /tmp/.config/helm
+                      - name: HELM_DATA_HOME
+                        value: /tmp/.local/share/helm
+                    resources:
+                      requests:
+                        cpu: 100m
+                        memory: 128Mi
+                      limits:
+                        memory: 512Mi
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                        drop: ["ALL"]
+                      readOnlyRootFilesystem: true
+                      runAsNonRoot: true
+                      runAsUser: 65532
+                      runAsGroup: 65532
+                      seccompProfile:
+                        type: RuntimeDefault
+                    volumeMounts:
+                      - name: tmp
+                        mountPath: /tmp
+                      - name: values
+                        mountPath: /values
+                        readOnly: true
+                containers:
+                  - name: idle
+                    image: '{{helmImage}}'
+                    command: ["sleep", "2147483647"]
+                    resources:
+                      requests:
+                        cpu: 1m
+                        memory: 8Mi
+                      limits:
+                        memory: 32Mi
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                        drop: ["ALL"]
+                      readOnlyRootFilesystem: true
+                      runAsNonRoot: true
+                      runAsUser: 65532
+                      runAsGroup: 65532
+                      seccompProfile:
+                        type: RuntimeDefault
+                volumes:
+                  - name: tmp
+                    emptyDir: {}
+                  - name: values
+                    configMap:
+                      name: lws-helm-values
+
+        # ============================================================
+        # Helm uninstall Job (pre-delete hook)
+        # The addon-pre-delete annotation makes the addon-manager hold this Job
+        # back until the ManagedClusterAddOn is deleted. It then runs before the
+        # rest of the addon (namespace, RBAC) is removed, so the Helm release is
+        # cleaned up instead of being left behind.
+        # ============================================================
+        - apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: lws-helm-uninstall
+            namespace: lws-system
+            annotations:
+              addon.open-cluster-management.io/addon-pre-delete: ""
+          spec:
+            backoffLimit: 6
+            template:
+              spec:
+                serviceAccountName: lws-helm-installer
+                restartPolicy: OnFailure
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 65532
+                  runAsGroup: 65532
+                  seccompProfile:
+                    type: RuntimeDefault
+                containers:
+                  - name: helm-uninstall
+                    image: '{{helmImage}}'
+                    # The installer Deployment is removed only after this Job
+                    # completes, so it may still be running `helm upgrade
+                    # --install`. Wait for that operation to finish first;
+                    # otherwise objects it creates after the uninstall (CRDs,
+                    # webhooks, ClusterRoles) would be left on the cluster.
+                    # Then uninstall only if the release exists. `helm list`
+                    # fails on API errors, so a failed lookup makes the Job
+                    # retry instead of reporting a successful uninstall
+                    # (`--ignore-not-found` would hide such errors).
+                    command: ["sh", "-c"]
+                    args:
+                      - |
+                        set -eu
+                        i=0
+                        while [ -n "$(helm list -n lws-system --pending --filter '^lws$' -q)" ]; do
+                          if [ "$i" -ge 72 ]; then
+                            echo "Release lws is still pending after 12m; uninstalling anyway"
+                            break
+                          fi
+                          echo "Waiting for the in-progress Helm operation on lws to finish"
+                          i=$((i + 1))
+                          sleep 10
+                        done
+                        if [ -z "$(helm list -n lws-system --all --filter '^lws$' -q)" ]; then
+                          echo "Release lws is not installed; nothing to uninstall"
+                          exit 0
+                        fi
+                        exec helm uninstall lws -n lws-system --wait --timeout 5m
+                    env:
+                      - name: HOME
+                        value: /tmp
+                      - name: HELM_CACHE_HOME
+                        value: /tmp/.cache/helm
+                      - name: HELM_CONFIG_HOME
+                        value: /tmp/.config/helm
+                      - name: HELM_DATA_HOME
+                        value: /tmp/.local/share/helm
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                        drop: ["ALL"]
+                      readOnlyRootFilesystem: true
+                      runAsNonRoot: true
+                      runAsUser: 65532
+                      runAsGroup: 65532
+                      seccompProfile:
+                        type: RuntimeDefault
+                    volumeMounts:
+                      - name: tmp
+                        mountPath: /tmp
+                volumes:
+                  - name: tmp
+                    emptyDir: {}
