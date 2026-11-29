@@ -15,6 +15,7 @@ verify:
 	python3 -I hack/update-values-checksum.py --check
 	shellcheck build/setup-env.sh test/e2e.sh
 	kubectl kustomize deploy >/dev/null
+	kubectl kustomize deploy-ocp >/dev/null
 .PHONY: verify
 
 # Create kind hub + spoke clusters, install OCM and lws-addon, and run a

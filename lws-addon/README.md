@@ -1,6 +1,6 @@
 # lws-addon
 
-lws-addon is an OCM addon that deploys [LeaderWorkerSet (LWS)](https://lws.sigs.k8s.io/) to managed clusters from the **upstream LWS Helm chart**, using the [AddOnTemplate](https://open-cluster-management.io/concepts/addon/#addontemplate) framework.
+lws-addon is an OCM addon that deploys [LeaderWorkerSet (LWS)](https://lws.sigs.k8s.io/) to managed clusters using the [AddOnTemplate](https://open-cluster-management.io/concepts/addon/#addontemplate) framework. The default `deploy/` path uses the **upstream LWS Helm chart**; on OpenShift, use `deploy-ocp/` to install LWS through OLM.
 
 ## Why this addon?
 
@@ -14,7 +14,9 @@ With this addon, LWS is installed and configured **from the hub**:
 
 ## Overview
 
-The addon installs the official chart (`oci://registry.k8s.io/lws/charts/lws`) unchanged. It does not need OLM and works on any Kubernetes distribution.
+The default `deploy/` path installs the official chart (`oci://registry.k8s.io/lws/charts/lws`) unchanged. It does not need OLM and works on any Kubernetes distribution. **The Helm approach works best for non-OCP clusters.**
+
+On OpenShift, use [`deploy-ocp/`](deploy-ocp/) instead. It installs the Red Hat Leader Worker Set operator from the `redhat-operators` catalog through OLM, and the operator manages the LWS controller, CRDs and webhooks. Do not apply both `deploy/` and `deploy-ocp/` on the same hub because they define the same `lws-addon` resources.
 
 **Key features:**
 
@@ -36,6 +38,7 @@ The addon installs the official chart (`oci://registry.k8s.io/lws/charts/lws`) u
 
 - Managed clusters must be able to pull the chart from `registry.k8s.io` and the Helm image from `docker.io`, or from your mirrors (see [Air-gapped](#air-gapped--disconnected-environments))
 - The LWS controller requests 1 CPU and 1Gi of memory by default (the chart's `resources`); lower it through Helm values on small clusters
+- For OpenShift, see [`deploy-ocp/README.md`](deploy-ocp/README.md) for the OLM prerequisites: a supported OpenShift version, the `leader-worker-set` package in `redhat-operators`, and cert-manager on the managed clusters
 
 ## Local Development Environment
 
@@ -188,6 +191,20 @@ The DisaggregatedSet becomes `Available` once every role has all its groups read
 
 By default the chart leaves out the DisaggregatedSet validating webhook and the DisaggregatedSet editor/viewer/admin ClusterRoles. Without the webhook, the API server accepts an invalid spec and the error only shows up when the controller reconciles it. To install both, set `enableDisaggregatedSet: true` in `values.yaml` for every cluster, or in `lwsHelmValues` for selected clusters (see [Configuration](#configuration)).
 
+## OpenShift (OLM)
+
+On OpenShift, use the OLM-based manifests in `deploy-ocp/` instead of `deploy/`. **The Helm-based `deploy/` path works best for non-OCP clusters.**
+
+`deploy-ocp/` installs the Red Hat Leader Worker Set operator with an OLM Subscription, then creates the operator's `LeaderWorkerSetOperator` CR. The operator installs and manages `lws-controller-manager`, the LWS CRDs and the webhooks in `openshift-lws-operator`. The operator requires cert-manager, so install the Red Hat cert-manager Operator or the cert-manager addon first.
+
+```bash
+# On the hub. Verify the OLM package and cert-manager prerequisites first.
+oc apply -k deploy-ocp/
+oc label managedcluster <cluster-name> addon.open-cluster-management.io/lws=enabled
+```
+
+See [`deploy-ocp/README.md`](deploy-ocp/README.md) for prerequisites, configuration, verification and cleanup. Do not apply both `deploy/` and `deploy-ocp/` on the same hub.
+
 ## Architecture
 
 The CRDs in the upstream chart are large (LeaderWorkerSet about 1.4MB, DisaggregatedSet about 1.6MB). That is more than a ManifestWork can hold, so the chart cannot be rendered into the AddOnTemplate. Instead the addon ships a small set of manifests that run Helm on the managed cluster:
@@ -216,15 +233,24 @@ lws-addon/
 │   └── was-gang-lws.yaml             # gang-scheduled LeaderWorkerSet for the feature-gate test
 ├── hack/
 │   └── update-values-checksum.py     # `make update` / `make verify`
-└── deploy/
-    ├── kustomization.yaml            # Enables kubectl apply -k
-    ├── clustermanagementaddon.yaml   # Registers addon with addon-manager
-    ├── addontemplate.yaml            # Namespace, installer RBAC, Helm values, installer, uninstall Job
-    ├── addondeploymentconfig.yaml    # Default configuration values
+├── deploy/
+│   ├── kustomization.yaml            # Enables kubectl apply -k
+│   ├── clustermanagementaddon.yaml   # Registers addon with addon-manager
+│   ├── addontemplate.yaml            # Namespace, installer RBAC, Helm values, installer, uninstall Job
+│   ├── addondeploymentconfig.yaml    # Default configuration values
+│   └── placement.yaml                # Auto-deploy to labeled clusters
+└── deploy-ocp/
+    ├── README.md                     # OpenShift OLM prerequisites, configuration and cleanup
+    ├── kustomization.yaml            # Enables oc apply -k deploy-ocp/
+    ├── clustermanagementaddon.yaml   # Registers the OLM-based addon with addon-manager
+    ├── addontemplate.yaml            # OLM namespace, RBAC, OperatorGroup, Subscription, operator CR
+    ├── addondeploymentconfig.yaml    # OLM channel/catalog and operator CR defaults
     └── placement.yaml                # Auto-deploy to labeled clusters
 ```
 
 ## Configuration
+
+> This section describes the Helm-based `deploy/` path. For the OpenShift OLM variables, see [`deploy-ocp/README.md`](deploy-ocp/README.md#configuration).
 
 Any key from the [chart's values.yaml](https://github.com/kubernetes-sigs/lws/blob/main/charts/lws/values.yaml) can be set. There are two layers, passed to Helm as two `--values` files, with the second on top:
 
@@ -411,6 +437,8 @@ kubectl get manifestwork -n <cluster-name> | grep lws
 kubectl logs -n lws-system deployment/lws-helm-installer -c helm-install
 ```
 
+For OpenShift OLM troubleshooting, see [`deploy-ocp/README.md`](deploy-ocp/README.md#troubleshooting).
+
 | Symptom                                   | Cause                                               | Solution                                                        |
 | ----------------------------------------- | --------------------------------------------------- | --------------------------------------------------------------- |
 | No `ManagedClusterAddOn` after labeling   | No `ManagedClusterSetBinding` in `open-cluster-management` | `clusteradm clusterset bind default --namespace open-cluster-management` |
@@ -426,5 +454,6 @@ kubectl logs -n lws-system deployment/lws-helm-installer -c helm-install
 
 - [LeaderWorkerSet documentation](https://lws.sigs.k8s.io/)
 - [LWS Helm chart](https://github.com/kubernetes-sigs/lws/tree/main/charts/lws)
+- [Red Hat Leader Worker Set operator](https://github.com/openshift/lws-operator)
 - [OCM AddOnTemplate documentation](https://open-cluster-management.io/concepts/addon/#addontemplate)
 - [LWS releases](https://github.com/kubernetes-sigs/lws/releases)
