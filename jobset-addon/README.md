@@ -1,6 +1,6 @@
 # jobset-addon
 
-jobset-addon is an OCM addon that deploys [JobSet](https://jobset.sigs.k8s.io/) to managed clusters from the **upstream JobSet Helm chart**, using the [AddOnTemplate](https://open-cluster-management.io/concepts/addon/#addontemplate) framework.
+jobset-addon is an OCM addon that deploys [JobSet](https://jobset.sigs.k8s.io/) to managed clusters using the [AddOnTemplate](https://open-cluster-management.io/concepts/addon/#addontemplate) framework. The default `deploy/` path uses the **upstream JobSet Helm chart**; on OpenShift, use `deploy-ocp/` to install JobSet through OLM.
 
 ## Why this addon?
 
@@ -14,7 +14,9 @@ With this addon, JobSet is installed and configured **from the hub**:
 
 ## Overview
 
-The addon installs the official chart (`oci://registry.k8s.io/jobset/charts/jobset`) unchanged. It does not need OLM and works on any Kubernetes distribution.
+The default `deploy/` path installs the official chart (`oci://registry.k8s.io/jobset/charts/jobset`) unchanged. It does not need OLM and works on any Kubernetes distribution. **The Helm approach works best for non-OCP clusters.**
+
+On OpenShift, use [`deploy-ocp/`](deploy-ocp/) instead. It installs the Red Hat JobSet operator from the `redhat-operators` catalog through OLM, and the operator manages the JobSet controller, CRDs and webhooks. Do not apply both `deploy/` and `deploy-ocp/` on the same hub because they define the same `jobset-addon` resources.
 
 **Key features:**
 
@@ -35,6 +37,7 @@ The addon installs the official chart (`oci://registry.k8s.io/jobset/charts/jobs
   ```
 
 - Managed clusters must be able to pull the chart from `registry.k8s.io` and the Helm image from `docker.io`, or from your mirrors (see [Air-gapped](#air-gapped--disconnected-environments))
+- For OpenShift, see [`deploy-ocp/README.md`](deploy-ocp/README.md) for the OLM prerequisites: a supported OpenShift version, the `job-set` package in `redhat-operators`, and cert-manager on the managed clusters
 
 ## Local Development Environment
 
@@ -62,7 +65,7 @@ The script:
 2. Checks that a gang-scheduled JobSet (`test/was-gang-jobset.yaml`) is rejected. It then points the first spoke at an `AddOnDeploymentConfig` whose `jobsetHelmValues` turns on `JobSetWorkloadAwareSchedulingAPI`, and checks that Helm reruns on its own and the controller restarts with the gate. Finally it checks that the gang JobSet completes with both pods scheduled through one `PodGroup`.
 3. Removes the addon from the first spoke and checks that the Helm release was uninstalled and the JobSet CRD was kept.
 
-`make verify` checks that the values checksum is current, runs shellcheck and builds the kustomization. CI runs it from `.github/workflows/jobset-addon-e2e.yml` on every pull request that touches `jobset-addon/`. When the test fails, `make dump-env` prints the addon state, ManifestWorks and logs.
+`make verify` checks that the values checksum is current, runs shellcheck and builds both kustomizations. CI runs it from `.github/workflows/jobset-addon-e2e.yml` on every pull request that touches `jobset-addon/`. When the test fails, `make dump-env` prints the addon state, ManifestWorks and logs.
 
 You can also run it directly: `build/setup-env.sh [--clean] [--verify]`. Set `KIND_NODE_IMAGE` to pick a Kubernetes version, `SPOKE_KIND_CONFIG` to pass a kind config for the spokes, and `TIMEOUT` (seconds, default 300) to change how long each step waits.
 
@@ -146,6 +149,20 @@ jobset.jobset.x-k8s.io/hello condition met
 
 This shows that the CRD is installed, the webhook accepts JobSet objects, and the controller creates and tracks the child Jobs. Clean up with `kubectl delete jobset hello -n default`.
 
+## OpenShift (OLM)
+
+On OpenShift, use the OLM-based manifests in `deploy-ocp/` instead of `deploy/`. **The Helm-based `deploy/` path works best for non-OCP clusters.**
+
+`deploy-ocp/` installs the Red Hat JobSet operator with an OLM Subscription, then creates the operator's `JobSetOperator` CR. The operator installs and manages `jobset-controller-manager`, the JobSet CRDs and the webhooks in `openshift-jobset-operator`. The operator requires cert-manager, so install the Red Hat cert-manager Operator or the cert-manager addon first. The OLM package is named `job-set`, not `jobset-operator`.
+
+```bash
+# On the hub. Verify the OLM package and cert-manager prerequisites first.
+oc apply -k deploy-ocp/
+oc label managedcluster <cluster-name> addon.open-cluster-management.io/jobset=enabled
+```
+
+See [`deploy-ocp/README.md`](deploy-ocp/README.md) for prerequisites, configuration, verification and cleanup. Do not apply both `deploy/` and `deploy-ocp/` on the same hub.
+
 ## Architecture
 
 The JobSet CRD in the upstream chart is about 890KB. That is larger than a single ManifestWork can hold, so the chart cannot be rendered into the AddOnTemplate. Instead the addon ships a small set of manifests that run Helm on the managed cluster:
@@ -171,15 +188,24 @@ jobset-addon/
 │   └── was-gang-jobset.yaml          # gang-scheduled JobSet for the feature-gate test
 ├── hack/
 │   └── update-values-checksum.py     # `make update` / `make verify`
-└── deploy/
-    ├── kustomization.yaml            # Enables kubectl apply -k
-    ├── clustermanagementaddon.yaml   # Registers addon with addon-manager
-    ├── addontemplate.yaml            # Namespace, installer RBAC, Helm values, installer, uninstall Job
-    ├── addondeploymentconfig.yaml    # Default configuration values
+├── deploy/
+│   ├── kustomization.yaml            # Enables kubectl apply -k
+│   ├── clustermanagementaddon.yaml   # Registers addon with addon-manager
+│   ├── addontemplate.yaml            # Namespace, installer RBAC, Helm values, installer, uninstall Job
+│   ├── addondeploymentconfig.yaml    # Default configuration values
+│   └── placement.yaml                # Auto-deploy to labeled clusters
+└── deploy-ocp/
+    ├── README.md                     # OpenShift OLM prerequisites, configuration and cleanup
+    ├── kustomization.yaml            # Enables oc apply -k deploy-ocp/
+    ├── clustermanagementaddon.yaml   # Registers the OLM-based addon with addon-manager
+    ├── addontemplate.yaml            # OLM namespace, RBAC, OperatorGroup, Subscription, operator CR
+    ├── addondeploymentconfig.yaml    # OLM channel/catalog and operator CR defaults
     └── placement.yaml                # Auto-deploy to labeled clusters
 ```
 
 ## Configuration
+
+> This section describes the Helm-based `deploy/` path. For the OpenShift OLM variables, see [`deploy-ocp/README.md`](deploy-ocp/README.md#configuration).
 
 Any key from the [chart's values.yaml](https://github.com/kubernetes-sigs/jobset/blob/main/charts/jobset/values.yaml) can be set. There are two layers, passed to Helm as two `--values` files, with the second on top:
 
@@ -360,6 +386,8 @@ kubectl get manifestwork -n <cluster-name> | grep jobset
 kubectl logs -n jobset-system deployment/jobset-helm-installer -c helm-install
 ```
 
+For OpenShift OLM troubleshooting, see [`deploy-ocp/README.md`](deploy-ocp/README.md#troubleshooting).
+
 | Symptom                                   | Cause                                               | Solution                                                        |
 | ----------------------------------------- | --------------------------------------------------- | --------------------------------------------------------------- |
 | No `ManagedClusterAddOn` after labeling   | No `ManagedClusterSetBinding` in `open-cluster-management` | `clusteradm clusterset bind default --namespace open-cluster-management` |
@@ -373,5 +401,6 @@ kubectl logs -n jobset-system deployment/jobset-helm-installer -c helm-install
 
 - [JobSet documentation](https://jobset.sigs.k8s.io/)
 - [JobSet Helm chart](https://github.com/kubernetes-sigs/jobset/tree/main/charts/jobset)
+- [Red Hat JobSet operator](https://github.com/openshift/jobset-operator)
 - [OCM AddOnTemplate documentation](https://open-cluster-management.io/concepts/addon/#addontemplate)
 - [JobSet releases](https://github.com/kubernetes-sigs/jobset/releases)
