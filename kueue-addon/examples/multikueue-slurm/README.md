@@ -82,7 +82,7 @@ Slurm cluster and the example resources they use.
 | Kubernetes (kind node image) | v1.35.0 (slurm-bridge 1.2.x needs 1.35 or newer) |
 | slurm-operator, Slurm chart, slurm-bridge | 1.2.4 (Slurm 26.05) |
 | cert-manager | v1.21.2 |
-| Kueue | v0.20.7 |
+| Kueue | v0.21.0 |
 
 ---
 

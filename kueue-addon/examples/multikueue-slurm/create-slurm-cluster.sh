@@ -10,7 +10,7 @@ HUB_CTX="${HUB_CTX:-kind-local-cluster}"
 NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.35.0}"   # slurm-bridge 1.2.x needs Kubernetes >= 1.35
 SLINKY_VERSION="1.2.4"                             # slurm-operator, slurm chart and slurm-bridge
 CERT_MANAGER_VERSION="v1.21.2"
-KUEUE_VERSION="v0.20.7"
+KUEUE_VERSION="v0.21.0"
 K="kubectl --context $CTX"
 HELM="helm --kube-context $CTX"
 SLINKY_CHARTS="oci://ghcr.io/slinkyproject/charts"

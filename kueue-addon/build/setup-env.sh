@@ -9,7 +9,7 @@ CLEAN=false
 E2E_MODE=false
 IMPERSONATION=false
 CLUSTERPROFILE=false
-KUEUE_VERSION="v0.20.7"
+KUEUE_VERSION="v0.21.0"
 while [[ $# -gt 0 ]]; do
   case $1 in
     --clean)
