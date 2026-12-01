@@ -1,0 +1,128 @@
+# Default values for kueue-addon.
+# This is a YAML-formatted file.
+
+# Image configuration
+image:
+  repository: quay.io/kevin-oss/kueue-addon-image
+  tag: 0.21.0  # defaults to chart appVersion
+  pullPolicy: IfNotPresent
+
+# Skip cluster set binding
+skipClusterSetBinding: false
+
+# Placement configuration
+placement:
+  name: default
+
+# Hub targeting — when enabled, a second Placement (local-cluster: Exists) is created so the hub
+# is treated as a managed cluster and receives the same AddOnTemplate delivery as spokes
+hubTargeting:
+  enabled: false
+
+# Resource flavor
+resourceFlavor:
+  name: default-flavor
+
+# Cluster queue
+clusterQueue:
+  name: cluster-queue
+  namespaceSelector: "{}"  # match all namespaces
+  resourceGroups:
+  - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
+    flavors:
+    - name: "default-flavor"
+      resources:
+      - name: "cpu"
+        nominalQuota: 9
+      - name: "memory"
+        nominalQuota: 36Gi
+      - name: "nvidia.com/gpu"
+        nominalQuota: 3
+
+# Local queue
+localQueue:
+  name: user-queue
+  namespace: default
+
+# Cluster proxy configuration (optional)
+clusterProxy:
+  # URL for the cluster proxy service, used to access managed clusters through a proxy
+  # When set, the controller will use this URL to connect to managed clusters
+  # Example: "https://cluster-proxy.example.com/clusters/"
+  url: ""
+
+  # Enable impersonation feature for cluster proxy
+  # When enabled, the ClusterRoleBinding subject will be set to the kueue-addon-controller service account
+  # This allows the Kueue hub controller to impersonate requests through the cluster proxy
+  impersonation:
+    enabled: false
+
+# ClusterProfile feature gate configuration
+# When enabled (true), uses ClusterProfile API for MultiKueueCluster management
+# When disabled (false, default), uses legacy secret-copy approach with ManagedServiceAccount
+# NOTE: ClusterProfile requires Kueue >= v0.16 and is not yet supported by the Kueue operator — do not enable when using operator-based installation
+clusterProfile:
+  enabled: true
+
+# NetworkPolicy configuration (uncomment when installKueueViaOperator enabled)
+# Uncomment when using operator-based installation with network restrictions
+# networkPolicy:
+#   name: kueue-allow-egress-cluster-proxy-dns
+#   namespace: "kueue-system"
+#   spec: {}
+
+# Enable Kueue installation via operator
+installKueueViaOperator: true
+
+# Namespaces to label with kueue.openshift.io/managed: "true" so the Kueue operator manages them.
+# Only applicable when installKueueViaOperator is true.
+managedNamespaces: [kueue-test]
+
+# MultiKueue configuration
+# When enabled, generates hub-specific AdmissionCheck/ClusterQueue/LocalQueue manifests and
+# a matching spoke-side LocalQueue so shadow workloads can land on worker clusters.
+multiKueue:
+  enabled: false
+  # Name used for the hub AdmissionCheck, hub ClusterQueue/LocalQueue, and matching spoke LocalQueue
+  queueName: mk-hub-queue
+  # Namespace for the hub LocalQueue
+  namespace: default
+  # Name of the AdmissionCheck; must match what the hub ClusterQueue references
+  admissionCheckName: multikueue-check
+
+# Operator Lifecycle Manager RBAC configuration
+operatorLifecycleManager:
+  clusterRoleBindingName: kueue-operator-lifecycle-manager-rolebinding
+  clusterRoleName: system:controller:operator-lifecycle-manager
+
+# Kueue Operator configuration (uncomment when installKueueViaOperator enabled)
+kueueOperator:
+  name: kueue-operator
+  namespace: openshift-kueue-operator
+  operatorGroupName: openshift-kueue-operator
+  channel: stable-v1.5
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  startingCSV: kueue-operator.v1.5.0
+
+# Cert Manager Operator configuration
+# Channel stable-v1 with startingCSV v1.17.0 is the tested reference; the channel
+# also contains newer releases (up to v1.21.0) if you want to track the latest.
+certManagerOperator:
+  name: openshift-cert-manager-operator
+  namespace: cert-manager-operator
+  operatorGroupName: cert-manager-operator
+  channel: stable-v1
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  startingCSV: cert-manager-operator.v1.17.0
+
+# Kueue CR customization (used when installKueueViaOperator: true)
+# spec.config is required by the Kueue operator — default below works for BatchJob workloads
+kueueCR:
+  spec:
+    managementState: Managed
+    config:
+      integrations:
+        frameworks:
+        - BatchJob
