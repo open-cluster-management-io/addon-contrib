@@ -1,10 +1,10 @@
-FROM golang:1.27.3 AS builder
-ARG OS=linux
-ARG ARCH=amd64
+FROM --platform=${BUILDPLATFORM} golang:1.27.3 AS builder
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /go/src/open-cluster-management.io/addon-contrib/kueue-addon
 COPY . .
-RUN GOOS=${OS} \
-    GOARCH=${ARCH} \
+RUN GOOS=${TARGETOS} \
+    GOARCH=${TARGETARCH} \
     make build
 
 FROM registry.access.redhat.com/ubi9/ubi-minimal:latest
