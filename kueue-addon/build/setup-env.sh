@@ -69,6 +69,9 @@ training_operator_kustomize="github.com/kubeflow/training-operator.git/manifests
 trainer_controlplane_kustomize="https://github.com/kubeflow/trainer.git/manifests/overlays/manager?ref=v2.1.0"
 ray_operator_crd_manifest="github.com/ray-project/kuberay/ray-operator/config/crd?ref=v1.3.0"
 appwrapper_manifest="https://github.com/project-codeflare/appwrapper/releases/download/v1.1.2/install.yaml"
+# Kueue v0.21+ needs a ClusterProfile CRD that serves v1alpha2; see install_clusterprofile_v1alpha2_crd.
+cluster_inventory_api_version="v0.2.0"
+clusterprofile_crd_manifest="https://raw.githubusercontent.com/kubernetes-sigs/cluster-inventory-api/${cluster_inventory_api_version}/config/crd/bases/multicluster.x-k8s.io_clusterprofiles.yaml"
 # Kueue v0.20+ MultiKueue watches LeaderWorkerSets on the manager and worker
 # clusters, so the LWS CRD must exist everywhere. The LWS controller itself is
 # not installed: it runs 2 replicas requesting 1 CPU each, which leaves no room
@@ -157,6 +160,35 @@ setup_ocm() {
   # label local-cluster
   kubectl label managedclusters ${hub} local-cluster=true --context ${hubctx}
   kubectl get managedclusters --all-namespaces --context ${hubctx}
+
+  if [[ "$CLUSTERPROFILE" == "true" ]]; then
+    install_clusterprofile_v1alpha2_crd
+  fi
+}
+
+# Kueue v0.21+ refuses to start unless the ClusterProfile CRD serves
+# multicluster.x-k8s.io/v1alpha2, but OCM (as of v1.4.0) installs a CRD that only
+# serves v1alpha1. Replace it with the cluster-inventory-api CRD, which serves
+# both versions with v1alpha1 as the storage version, so OCM and the addon keep
+# using v1alpha1 while Kueue reads v1alpha2.
+# The cluster-manager operator reverts the CRD on every ClusterManager reconcile,
+# so it is scaled down first. The hub controllers it already deployed keep running.
+# Remove this once OCM ships a ClusterProfile CRD that serves v1alpha2.
+install_clusterprofile_v1alpha2_crd() {
+  echo "Scale down the cluster-manager operator so it does not revert the ClusterProfile CRD"
+  kubectl scale deployment cluster-manager -n open-cluster-management --replicas=0 --context ${hubctx}
+  kubectl wait --for=delete pod -l app=cluster-manager -n open-cluster-management --timeout=120s --context ${hubctx}
+
+  echo "Install the ClusterProfile CRD from cluster-inventory-api ${cluster_inventory_api_version} (serves v1alpha1 and v1alpha2)"
+  kubectl apply --server-side --force-conflicts -f "$clusterprofile_crd_manifest" --context ${hubctx}
+  kubectl wait --for=condition=Established crd/clusterprofiles.multicluster.x-k8s.io --timeout=60s --context ${hubctx}
+  local served
+  served=$(kubectl get crd clusterprofiles.multicluster.x-k8s.io --context ${hubctx} \
+    -o jsonpath='{.spec.versions[?(@.served==true)].name}')
+  if [[ " ${served} " != *" v1alpha2 "* ]]; then
+    echo "ERROR: ClusterProfile CRD does not serve v1alpha2 (served: ${served})" >&2
+    return 1
+  fi
 }
 
 # Function to install Kueue, jobset, workflow
