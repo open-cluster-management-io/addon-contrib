@@ -77,11 +77,14 @@ jobs:
 
       - name: build image
         if: steps.check-dockerfile.outputs.exists == 'true'
+        env:
+          IMAGE_BUILD_EXTRA_FLAGS: >-
+            ${{ matrix.repository == 'kueue-addon' && format('--platform=linux/{0}', matrix.arch)
+            || format('--build-arg OS=linux --build-arg ARCH={0}', matrix.arch) }}
         run: |
           set -e
           cd ${{ matrix.repository }}
           IMAGE_TAG=${{ needs.env.outputs.RELEASE_VERSION }}-${{ matrix.arch }} \
-          IMAGE_BUILD_EXTRA_FLAGS="--build-arg OS=linux --build-arg ARCH=${{ matrix.arch }}" \
             make image
 
       - name: push image
