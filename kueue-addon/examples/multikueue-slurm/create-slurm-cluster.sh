@@ -10,12 +10,36 @@ HUB_CTX="${HUB_CTX:-kind-local-cluster}"
 NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.35.0}"   # slurm-bridge 1.2.x needs Kubernetes >= 1.35
 SLINKY_VERSION="1.2.4"                             # slurm-operator, slurm chart and slurm-bridge
 CERT_MANAGER_VERSION="v1.21.2"
-KUEUE_VERSION="v0.20.7"
+KUEUE_VERSION="v0.21.0"
+if [[ ! "$KUEUE_VERSION" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+([+-].*)?$ ]]; then
+  echo "Expected a Kueue release tag such as v0.21.0, got: $KUEUE_VERSION" >&2
+  exit 1
+fi
+kueue_major=$((10#${BASH_REMATCH[1]}))
+kueue_minor=$((10#${BASH_REMATCH[2]}))
 K="kubectl --context $CTX"
 HELM="helm --kube-context $CTX"
 SLINKY_CHARTS="oci://ghcr.io/slinkyproject/charts"
 
 log() { echo; echo "==> $*"; }
+
+# Kueue v0.21 and later remove v1beta1 from CRDs, so a reused worker must finish
+# migrating any objects stored in that version before its CRDs can be updated.
+check_kueue_storage_versions() {
+  local stale_crds
+  if ! stale_crds=$(kubectl --context "$CTX" get crds \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.storedVersions}{"\n"}{end}' \
+    | awk '$1 ~ /\.kueue\.x-k8s\.io$/ && $0 ~ /v1beta1/ {print $1}'); then
+    echo "Could not check Kueue CRD storage versions on $CTX." >&2
+    return 1
+  fi
+  if [ -n "$stale_crds" ]; then
+    echo "Cannot install Kueue $KUEUE_VERSION on $CTX: these CRDs still list v1beta1 in status.storedVersions:" >&2
+    printf '%s\n' "$stale_crds" >&2
+    echo "Migrate Kueue objects to v1beta2, remove v1beta1 from the CRDs' status.storedVersions, then rerun this script." >&2
+    return 1
+  fi
+}
 
 # slurm-cluster joins the ClusterProfile environment from build/setup-env.sh --clusterprofile.
 cp_mode=$(kubectl --context "$HUB_CTX" get deploy kueue-addon-controller -n open-cluster-management-addon \
@@ -34,7 +58,11 @@ if [ "$(sysctl -n fs.inotify.max_user_instances)" -lt 1024 ]; then
 fi
 
 log "Creating kind cluster $CLUSTER ($NODE_IMAGE)"
-if ! kind get clusters | grep -Fxq "$CLUSTER"; then
+if kind get clusters | grep -Fxq "$CLUSTER"; then
+  if (( kueue_major > 0 || kueue_minor >= 21 )); then
+    check_kueue_storage_versions
+  fi
+else
   kind create cluster --name "$CLUSTER" --image "$NODE_IMAGE" --config "$DIR/slurm-cluster/kind.yaml"
 fi
 # kind configs cannot set node annotations. This one tells slurm-bridge which Slurm

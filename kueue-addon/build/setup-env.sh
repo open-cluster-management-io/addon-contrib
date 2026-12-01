@@ -9,7 +9,7 @@ CLEAN=false
 E2E_MODE=false
 IMPERSONATION=false
 CLUSTERPROFILE=false
-KUEUE_VERSION="v0.20.7"
+KUEUE_VERSION="v0.21.0"
 while [[ $# -gt 0 ]]; do
   case $1 in
     --clean)
@@ -39,6 +39,13 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ ! "$KUEUE_VERSION" =~ ^v([0-9]+)\.([0-9]+)\.[0-9]+([+-].*)?$ ]]; then
+  echo "Expected a Kueue release tag such as v0.21.0, got: $KUEUE_VERSION" >&2
+  exit 1
+fi
+kueue_major=$((10#${BASH_REMATCH[1]}))
+kueue_minor=$((10#${BASH_REMATCH[2]}))
 
 hub=${HUB:-local-cluster}
 c1=${CLUSTER1:-cluster1}
@@ -71,6 +78,26 @@ lws_manifest="https://github.com/kubernetes-sigs/lws/releases/download/${lws_ver
 # The hub (MultiKueue manager) only needs the LWS CRD, not the LWS controller.
 lws_crd_manifest="https://raw.githubusercontent.com/kubernetes-sigs/lws/${lws_version}/config/crd/bases/leaderworkerset.x-k8s.io_leaderworkersets.yaml"
 
+# Kueue v0.21 removes v1beta1 from its CRDs. A reused cluster must finish
+# migrating objects stored in that version before the CRDs can be updated.
+check_kueue_storage_versions() {
+  local ctx="$1" stale_crds
+  if ! stale_crds=$(kubectl --context "$ctx" get crds \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.storedVersions}{"\n"}{end}' \
+    | awk '$1 ~ /\.kueue\.x-k8s\.io$/ && $0 ~ /v1beta1/ {print $1}'); then
+    echo "Could not check Kueue CRD storage versions on $ctx." >&2
+    return 1
+  fi
+  if [[ -n "$stale_crds" ]]; then
+    echo "Cannot install Kueue $KUEUE_VERSION on $ctx: these CRDs still list v1beta1 in status.storedVersions:" >&2
+    printf '%s\n' "$stale_crds" >&2
+    echo "Migrate Kueue objects to v1beta2, remove v1beta1 from the CRDs' status.storedVersions, then rerun this script." >&2
+    echo "See https://github.com/kubernetes-sigs/kueue/releases/tag/v0.21.0" >&2
+    return 1
+  fi
+  echo "No Kueue CRD storage migration is needed on $ctx for $KUEUE_VERSION."
+}
+
 # Function to create kind clusters
 create_clusters() {
   if [[ "$CLEAN" == "true" ]]; then
@@ -79,6 +106,20 @@ create_clusters() {
       kind delete cluster --name "$cluster" || true
     done
   fi
+
+  local existing_clusters
+  if ! existing_clusters=$(kind get clusters); then
+    echo "Could not list kind clusters." >&2
+    return 1
+  fi
+  for cluster in "${all_clusters[@]}"; do
+    if grep -Fxq "$cluster" <<< "$existing_clusters"; then
+      echo "Reusing kind cluster $cluster"
+      if (( kueue_major > 0 || kueue_minor >= 21 )); then
+        check_kueue_storage_versions "kind-$cluster" || return 1
+      fi
+    fi
+  done
 
   echo "Prepare kind clusters"
   kind create cluster --name ${hub} --image kindest/node:v1.35.0 --config=config.yaml || true
