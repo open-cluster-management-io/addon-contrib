@@ -3,8 +3,8 @@
 
 # Image configuration
 image:
-  repository: quay.io/kevin-oss/kueue-addon-image
-  tag: 0.21.0  # defaults to chart appVersion
+  repository: quay.io/open-cluster-management/kueue-addon
+  tag: ""  # defaults to chart appVersion
   pullPolicy: IfNotPresent
 
 # Skip cluster set binding
@@ -126,3 +126,5 @@ kueueCR:
       integrations:
         frameworks:
         - BatchJob
+        - JobSet
+        - LeaderWorkerSet
