@@ -1,0 +1,39 @@
+# AddOnDeploymentConfig provides per-cluster configuration variables for the
+# OpenShift OLM deployment. The AddOnTemplate references these using
+# {{VARIABLE_NAME}} syntax.
+#
+# To use different configs per cluster, create additional AddOnDeploymentConfig
+# resources and reference them in the ManagedClusterAddOn spec. A per-cluster
+# config replaces this one, so it must set every variable below.
+---
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: AddOnDeploymentConfig
+metadata:
+  name: lws-addon-config
+  namespace: open-cluster-management
+spec:
+  # Keep the namespaces defined in the AddOnTemplate (openshift-lws-operator).
+  # Do not set this to a different namespace: OLM must install the operator in
+  # the namespace targeted by its OperatorGroup.
+  agentInstallNamespace: ""
+  customizedVariables:
+    # OLM channel for the leader-worker-set package. Check the channels that
+    # your OCP version provides before changing this:
+    #   oc get packagemanifest leader-worker-set -n openshift-marketplace \
+    #     -o jsonpath='{.status.channels[*].name}'
+    - name: lwsOperatorChannel
+      value: "stable-v1.0"
+    # CatalogSource that provides the operator on OpenShift.
+    - name: lwsOperatorSource
+      value: "redhat-operators"
+    - name: lwsOperatorSourceNamespace
+      value: "openshift-marketplace"
+    # LeaderWorkerSetOperator CR settings. The operator watches the CR named
+    # "cluster" and deploys lws-controller-manager when managementState is
+    # Managed.
+    - name: lwsOperatorManagementState
+      value: "Managed"
+    # Used for both the operator's logLevel and operatorLogLevel.
+    # Valid values: Normal, Debug, Trace, TraceAll
+    - name: lwsOperatorLogLevel
+      value: "Normal"

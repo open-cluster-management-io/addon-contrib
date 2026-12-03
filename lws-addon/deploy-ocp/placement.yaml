@@ -1,0 +1,19 @@
+# Placement for automatic OpenShift OLM deployment to matching clusters.
+# Clusters with label "addon.open-cluster-management.io/lws=enabled"
+# automatically get the lws addon installed.
+---
+apiVersion: cluster.open-cluster-management.io/v1beta1
+kind: Placement
+metadata:
+  name: lws-addon-placement
+  namespace: open-cluster-management
+spec:
+  predicates:
+    - requiredClusterSelector:
+        labelSelector:
+          matchLabels:
+            addon.open-cluster-management.io/lws: "enabled"
+  tolerations:
+    # Include clusters that are not yet fully joined
+    - key: cluster.open-cluster-management.io/unreachable
+      operator: Exists

@@ -1,0 +1,21 @@
+# Sample LeaderWorkerSet used by setup-env.sh --verify to check LWS works end
+# to end: 2 replicas of 2 pods each (one leader, one worker).
+apiVersion: leaderworkerset.x-k8s.io/v1
+kind: LeaderWorkerSet
+metadata:
+  name: lws-addon-smoke-test
+  namespace: default
+spec:
+  replicas: 2
+  leaderWorkerTemplate:
+    size: 2
+    workerTemplate:
+      spec:
+        containers:
+          - name: hello
+            image: busybox:1.36
+            command: ["sh", "-c", "echo hello from $HOSTNAME; sleep 3600"]
+            resources:
+              requests:
+                cpu: 10m
+                memory: 16Mi

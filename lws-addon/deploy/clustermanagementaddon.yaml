@@ -1,0 +1,39 @@
+# ClusterManagementAddOn for LeaderWorkerSet (LWS)
+# Uses a single AddOnTemplate that installs the upstream LWS Helm chart
+# through a Helm installer Deployment on each managed cluster.
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: ClusterManagementAddOn
+metadata:
+  annotations:
+    addon.open-cluster-management.io/lifecycle: addon-manager
+  name: lws-addon
+spec:
+  addOnMeta:
+    description: Deploys LeaderWorkerSet from the upstream Helm chart to run multi-host inference and training workloads on managed clusters.
+    displayName: LeaderWorkerSet Addon
+  supportedConfigs:
+    # AddOnTemplate containing the Helm installer and its uninstall hook
+    - group: addon.open-cluster-management.io
+      resource: addontemplates
+      defaultConfig:
+        name: lws-addon
+    # Configuration for customization (chart version, chart location, images, Helm values)
+    - group: addon.open-cluster-management.io
+      resource: addondeploymentconfigs
+      defaultConfig:
+        name: lws-addon-config
+        namespace: open-cluster-management
+  installStrategy:
+    # Automatic deployment to clusters with matching label
+    type: Placements
+    placements:
+      - name: lws-addon-placement
+        namespace: open-cluster-management
+        configs:
+          - group: addon.open-cluster-management.io
+            resource: addontemplates
+            name: lws-addon
+          - group: addon.open-cluster-management.io
+            resource: addondeploymentconfigs
+            name: lws-addon-config
+            namespace: open-cluster-management
