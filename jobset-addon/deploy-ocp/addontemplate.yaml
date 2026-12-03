@@ -1,0 +1,125 @@
+# OpenShift deployment of JobSet through OLM.
+#
+# This template is an alternative to ../../deploy/addontemplate.yaml, which
+# installs the upstream JobSet Helm chart. The Helm approach works best for
+# non-OCP clusters. On OpenShift, OLM manages the Red Hat JobSet operator and
+# the operator manages the JobSet controller, CRDs and webhooks.
+#
+# The OLM resources are namespaced, so metadata.namespace values are hardcoded
+# here. Do not replace them with {{variables}}: OCM renders variables as raw
+# text, and a broken namespace prevents OLM from resolving the Subscription.
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: AddOnTemplate
+metadata:
+  name: jobset-addon
+spec:
+  addonName: jobset-addon
+  agentSpec:
+    workload:
+      manifests:
+        # The work agent needs permission for the OLM resources, the operator
+        # CR and the JobSet CRs it delivers through ManifestWork. The
+        # aggregate-to-work label adds these rules to the work agent's
+        # ClusterRole. Keep this first so the permissions are in place before
+        # the remaining manifests are applied.
+        - apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: open-cluster-management:jobset-addon:agent
+            labels:
+              open-cluster-management.io/aggregate-to-work: "true"
+          rules:
+            - apiGroups: ["operators.coreos.com"]
+              resources: ["operatorgroups", "subscriptions"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            - apiGroups: ["operators.coreos.com"]
+              resources: ["clusterserviceversions", "installplans"]
+              verbs: ["get", "list", "watch"]
+            - apiGroups: ["operator.openshift.io"]
+              resources: ["jobsetoperators", "jobsetoperators/status"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            # JobSets applied by ManifestWork (Placement,
+            # ManifestWorkReplicaSet or a hand-written ManifestWork). The
+            # work agent is bound to the built-in "admin" ClusterRole, and
+            # JobSet's generated editor/viewer ClusterRoles do not aggregate
+            # into it, so grant the JobSet API explicitly.
+            - apiGroups: ["jobset.x-k8s.io"]
+              resources: ["jobsets"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+            - apiGroups: ["jobset.x-k8s.io"]
+              resources: ["jobsets/status"]
+              verbs: ["get"]
+            - apiGroups: [""]
+              resources: ["namespaces"]
+              verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+
+        # Namespace for the operator, operand (jobset-controller-manager) and
+        # the OLM resources. This is the operator's suggested namespace.
+        - apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: openshift-jobset-operator
+            labels:
+              openshift.io/cluster-monitoring: "true"
+
+        # OLM installs the operator in OwnNamespace mode. The OperatorGroup must
+        # target that same namespace, otherwise OLM cannot satisfy the CSV's
+        # installModes.
+        - apiVersion: operators.coreos.com/v1
+          kind: OperatorGroup
+          metadata:
+            name: job-set
+            namespace: openshift-jobset-operator
+          spec:
+            targetNamespaces:
+              - openshift-jobset-operator
+            upgradeStrategy: Default
+
+        # Red Hat JobSet operator. The package name is "job-set" (not
+        # "jobset-operator") and is provided by the redhat-operators catalog on
+        # OpenShift. The default channel is stable-v1.0; override it through the
+        # AddOnDeploymentConfig if a newer channel is available for your OCP
+        # version.
+        - apiVersion: operators.coreos.com/v1alpha1
+          kind: Subscription
+          metadata:
+            name: job-set
+            namespace: openshift-jobset-operator
+            labels:
+              operators.coreos.com/job-set.openshift-jobset-operator: ""
+          spec:
+            channel: '{{jobsetOperatorChannel}}'
+            name: job-set
+            source: '{{jobsetOperatorSource}}'
+            sourceNamespace: '{{jobsetOperatorSourceNamespace}}'
+            installPlanApproval: Automatic
+
+        # The operator expects a single cluster-scoped CR named "cluster".
+        # OLM installs the CRD asynchronously through the Subscription, so the
+        # work agent may retry this manifest until the CRD is available.
+        - apiVersion: operator.openshift.io/v1
+          kind: JobSetOperator
+          metadata:
+            name: cluster
+          spec:
+            managementState: '{{jobsetOperatorManagementState}}'
+            logLevel: '{{jobsetOperatorLogLevel}}'
+            operatorLogLevel: '{{jobsetOperatorLogLevel}}'
+
+    # manifestConfigs is a sibling of workload, not a child of it.
+    manifestConfigs:
+      # Surface the OLM subscription state through ManifestWork feedback.
+      # A ManagedClusterAddOn that is Available only means the ManifestWork
+      # was applied; check installedCSV/state for the actual OLM result.
+      - resourceIdentifier:
+          group: operators.coreos.com
+          resource: subscriptions
+          name: job-set
+          namespace: openshift-jobset-operator
+        feedbackRules:
+          - type: JSONPaths
+            jsonPaths:
+              - name: installedCSV
+                path: .status.installedCSV
+              - name: state
+                path: .status.state

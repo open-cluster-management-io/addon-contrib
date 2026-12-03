@@ -1,0 +1,41 @@
+# ClusterManagementAddOn for JobSet on OpenShift.
+# This OLM-based variant installs the Red Hat JobSet operator, which then
+# manages the JobSet controller, CRDs and webhooks on each managed cluster.
+# The Helm-based deploy/ directory remains the best choice for non-OCP
+# clusters.
+apiVersion: addon.open-cluster-management.io/v1alpha1
+kind: ClusterManagementAddOn
+metadata:
+  annotations:
+    addon.open-cluster-management.io/lifecycle: addon-manager
+  name: jobset-addon
+spec:
+  addOnMeta:
+    description: Deploys JobSet on OpenShift through the Red Hat JobSet operator and OLM, so distributed batch workloads can run on managed clusters.
+    displayName: JobSet Addon (OpenShift OLM)
+  supportedConfigs:
+    # AddOnTemplate containing the OLM Subscription and operator CR
+    - group: addon.open-cluster-management.io
+      resource: addontemplates
+      defaultConfig:
+        name: jobset-addon
+    # Configuration for customization (OLM channel, catalog and operator CR)
+    - group: addon.open-cluster-management.io
+      resource: addondeploymentconfigs
+      defaultConfig:
+        name: jobset-addon-config
+        namespace: open-cluster-management
+  installStrategy:
+    # Automatic deployment to clusters with matching label
+    type: Placements
+    placements:
+      - name: jobset-addon-placement
+        namespace: open-cluster-management
+        configs:
+          - group: addon.open-cluster-management.io
+            resource: addontemplates
+            name: jobset-addon
+          - group: addon.open-cluster-management.io
+            resource: addondeploymentconfigs
+            name: jobset-addon-config
+            namespace: open-cluster-management
