@@ -82,7 +82,7 @@ spec:
 
         # Red Hat Leader Worker Set operator. The package and channel are
         # provided by the redhat-operators catalog on OpenShift. The default
-        # channel is stable-v1.0; override it through the AddOnDeploymentConfig
+        # channel is stable-v1.1; override it through the AddOnDeploymentConfig
         # if a newer channel is available for your OCP version.
         - apiVersion: operators.coreos.com/v1alpha1
           kind: Subscription
