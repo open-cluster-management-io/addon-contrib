@@ -21,7 +21,7 @@ OLM installs the operator and its CRD. The operator then deploys and manages `lw
 ## Prerequisites
 
 - An OCM hub with at least one managed cluster.
-- OpenShift Container Platform on the managed clusters, with the `leader-worker-set` package available in the `redhat-operators` catalog. The current productized channel is `stable-v1.0`; newer OCP releases may add other channels.
+- OpenShift Container Platform on the managed clusters, with the `leader-worker-set` package available in the `redhat-operators` catalog. The current productized channel is `stable-v1.1`; newer OCP releases may add other channels.
 - cert-manager installed on the managed clusters. The Leader Worker Set operator uses cert-manager for its webhook certificates and reports `Degraded` with `please make sure that cert-manager is installed on your cluster` until the `cert-manager.io/v1` `Issuer` API is available. Install the Red Hat cert-manager Operator from OperatorHub, or use the cert-manager addon in this repository.
 - The managed clusters must be in a `ManagedClusterSet` bound to the `open-cluster-management` namespace:
 
@@ -97,7 +97,7 @@ The `AddOnDeploymentConfig` variables:
 
 | Variable                      | Default                 | Used for                                                   |
 | ----------------------------- | ----------------------- | ---------------------------------------------------------- |
-| `lwsOperatorChannel`          | `stable-v1.0`           | OLM channel for the `leader-worker-set` package            |
+| `lwsOperatorChannel`          | `stable-v1.1`           | OLM channel for the `leader-worker-set` package            |
 | `lwsOperatorSource`           | `redhat-operators`      | CatalogSource that provides the operator                   |
 | `lwsOperatorSourceNamespace`  | `openshift-marketplace` | Namespace of the CatalogSource                             |
 | `lwsOperatorManagementState`  | `Managed`               | `LeaderWorkerSetOperator` managementState                  |
@@ -115,7 +115,7 @@ spec:
   agentInstallNamespace: ""
   customizedVariables:
     - name: lwsOperatorChannel
-      value: "stable-v1.0"
+      value: "stable-v1.1"
     - name: lwsOperatorSource
       value: "redhat-operators"
     - name: lwsOperatorSourceNamespace
@@ -148,7 +148,7 @@ Mirror the `redhat-operators` catalog and its images into the cluster's disconne
 spec:
   customizedVariables:
     - name: lwsOperatorChannel
-      value: "stable-v1.0"
+      value: "stable-v1.1"
     - name: lwsOperatorSource
       value: "my-redhat-operators"
     - name: lwsOperatorSourceNamespace

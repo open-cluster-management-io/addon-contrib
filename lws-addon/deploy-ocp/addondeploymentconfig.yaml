@@ -22,7 +22,7 @@ spec:
     #   oc get packagemanifest leader-worker-set -n openshift-marketplace \
     #     -o jsonpath='{.status.channels[*].name}'
     - name: lwsOperatorChannel
-      value: "stable-v1.0"
+      value: "stable-v1.1"
     # CatalogSource that provides the operator on OpenShift.
     - name: lwsOperatorSource
       value: "redhat-operators"
